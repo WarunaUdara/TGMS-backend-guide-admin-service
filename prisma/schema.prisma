@@ -1,0 +1,286 @@
+// Prisma Schema for TGMS Guide Service
+// This schema connects to the shared PostgreSQL database
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ========================
+// ENUMS
+// ========================
+
+enum user_role {
+  ADMIN
+  TOURIST
+  GUIDE
+}
+
+enum license_status {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum availability_status {
+  AVAILABLE
+  UNAVAILABLE
+  HOLD
+}
+
+enum booking_status {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum review_moderation_status {
+  PENDING
+  APPROVED
+  REJECTED
+  HIDDEN
+}
+
+enum notification_channel {
+  EMAIL
+  SMS
+  PUSH
+}
+
+enum notification_status {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ========================
+// MODELS
+// ========================
+
+model users {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email         String    @unique @db.VarChar(255)
+  password_hash String    @db.Text
+  name          String    @db.VarChar(200)
+  phone         String?   @db.VarChar(30)
+  role          user_role @default(TOURIST)
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+  last_login    DateTime? @db.Timestamptz(6)
+
+  guides        guides[]
+  bookings      bookings[]      @relation("customer_bookings")
+  reviews       reviews[]
+  notifications notifications[]
+  audit_logs    audit_log[]
+}
+
+model guides {
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                String    @db.Uuid
+  title                  String?   @db.VarChar(200)
+  bio                    String?   @db.Text
+  languages              String?   @db.Text
+  per_day_rate           Decimal?  @db.Decimal(10, 2)
+  currency_code          String?   @db.VarChar(3)
+  profile_complete_score Int       @default(0)
+  verified               Boolean   @default(false)
+  photos                 String?   @db.Text
+  created_at             DateTime  @default(now()) @db.Timestamptz(6)
+  last_active_at         DateTime? @db.Timestamptz(6)
+
+  user                users                 @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  licenses            licenses[]
+  guide_areas         guide_areas[]
+  availability_blocks availability_blocks[]
+  bookings            bookings[]
+  reviews             reviews[]
+  holds               holds[]
+
+  @@index([user_id])
+}
+
+model areas {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  country_code   String  @db.VarChar(2)
+  region_code    String? @db.VarChar(50)
+  city           String? @db.VarChar(200)
+  canonical_name String  @db.VarChar(255)
+  level          String  @db.VarChar(20)
+  geometry       String? @db.Text
+
+  guide_areas guide_areas[]
+  bookings    bookings[]
+
+  @@index([country_code, region_code, city])
+}
+
+model licenses {
+  id                  String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  guide_id            String         @db.Uuid
+  license_type        String         @db.VarChar(100)
+  issuing_region_code String?        @db.VarChar(50)
+  license_number      String?        @db.VarChar(100)
+  issue_date          DateTime?      @db.Date
+  expiry_date         DateTime?      @db.Date
+  status              license_status @default(PENDING)
+  admin_notes         String?        @db.Text
+  doc_url             String         @db.Text
+  uploaded_at         DateTime       @default(now()) @db.Timestamptz(6)
+  verified_at         DateTime?      @db.Timestamptz(6)
+
+  guide guides @relation(fields: [guide_id], references: [id], onDelete: Cascade)
+
+  @@index([guide_id])
+  @@index([status])
+  @@index([expiry_date])
+}
+
+model guide_areas {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  guide_id      String   @db.Uuid
+  area_id       String   @db.Uuid
+  allowed_scope String   @db.VarChar(50)
+  added_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  guide guides @relation(fields: [guide_id], references: [id], onDelete: Cascade)
+  area  areas  @relation(fields: [area_id], references: [id], onDelete: Restrict)
+
+  @@unique([guide_id, area_id], name: "uq_guide_area")
+  @@index([guide_id])
+  @@index([area_id])
+}
+
+model availability_blocks {
+  id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  guide_id   String              @db.Uuid
+  date       DateTime            @db.Date
+  status     availability_status
+  reason     String?             @db.Text
+  created_at DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at DateTime            @default(now()) @updatedAt @db.Timestamptz(6)
+
+  guide guides @relation(fields: [guide_id], references: [id], onDelete: Cascade)
+
+  @@unique([guide_id, date], name: "uq_availability_guide_date")
+  @@index([guide_id, date])
+}
+
+model bookings {
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customer_id       String         @db.Uuid
+  guide_id          String         @db.Uuid
+  area_id           String         @db.Uuid
+  start_date        DateTime       @db.Date
+  end_date          DateTime       @db.Date
+  days_count        Int
+  per_day_rate      Decimal        @db.Decimal(10, 2)
+  currency_code     String         @db.VarChar(3)
+  estimated_charge  Decimal        @db.Decimal(10, 2)
+  status            booking_status @default(PENDING)
+  hold_token        String?        @db.Uuid
+  idempotency_token String?        @db.Uuid
+  meta              Json?
+  created_at        DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  confirmed_at      DateTime?      @db.Timestamptz(6)
+  completed_at      DateTime?      @db.Timestamptz(6)
+  cancelled_at      DateTime?      @db.Timestamptz(6)
+  version           Int            @default(0)
+
+  customer users     @relation("customer_bookings", fields: [customer_id], references: [id], onDelete: Restrict)
+  guide    guides    @relation(fields: [guide_id], references: [id], onDelete: Restrict)
+  area     areas     @relation(fields: [area_id], references: [id], onDelete: Restrict)
+  holds    holds[]
+  reviews  reviews[]
+
+  @@index([guide_id, start_date, end_date])
+  @@index([customer_id])
+  @@index([status])
+}
+
+model holds {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  booking_id String         @db.Uuid
+  guide_id   String         @db.Uuid
+  start_date DateTime       @db.Date
+  end_date   DateTime       @db.Date
+  hold_token String         @db.Uuid
+  expires_at DateTime       @db.Timestamptz(6)
+  status     booking_status @default(PENDING)
+  created_at DateTime       @default(now()) @db.Timestamptz(6)
+
+  booking bookings @relation(fields: [booking_id], references: [id], onDelete: Cascade)
+  guide   guides   @relation(fields: [guide_id], references: [id], onDelete: Cascade)
+
+  @@index([guide_id, start_date, end_date])
+}
+
+model reviews {
+  id               String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  booking_id       String                   @unique @db.Uuid
+  guide_id         String                   @db.Uuid
+  customer_id      String                   @db.Uuid
+  rating           Int                      @db.SmallInt
+  body             String?                  @db.Text
+  moderated_status review_moderation_status @default(PENDING)
+  created_at       DateTime                 @default(now()) @db.Timestamptz(6)
+
+  booking  bookings @relation(fields: [booking_id], references: [id], onDelete: Cascade)
+  guide    guides   @relation(fields: [guide_id], references: [id], onDelete: Cascade)
+  customer users    @relation(fields: [customer_id], references: [id], onDelete: Cascade)
+
+  @@index([guide_id])
+  @@index([customer_id])
+  @@index([moderated_status])
+}
+
+model outbox {
+  id             BigInt    @id @default(autoincrement())
+  aggregate_type String    @db.VarChar(100)
+  aggregate_id   String    @db.Uuid
+  event_type     String    @db.VarChar(100)
+  payload        Json
+  published      Boolean   @default(false)
+  created_at     DateTime  @default(now()) @db.Timestamptz(6)
+  published_at   DateTime? @db.Timestamptz(6)
+
+  @@index([published, created_at])
+}
+
+model notifications {
+  id           BigInt               @id @default(autoincrement())
+  user_id      String               @db.Uuid
+  channel      notification_channel
+  template_key String               @db.VarChar(100)
+  payload      Json
+  status       notification_status  @default(PENDING)
+  sent_at      DateTime?            @db.Timestamptz(6)
+  created_at   DateTime             @default(now()) @db.Timestamptz(6)
+
+  user users @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, status])
+}
+
+model audit_log {
+  id            BigInt   @id @default(autoincrement())
+  actor_user_id String?  @db.Uuid
+  action        String   @db.VarChar(100)
+  before_state  Json?
+  after_state   Json?
+  resource_type String   @db.VarChar(100)
+  resource_id   String   @db.Uuid
+  created_at    DateTime @default(now()) @db.Timestamptz(6)
+
+  actor users? @relation(fields: [actor_user_id], references: [id], onDelete: SetNull)
+
+  @@index([resource_type, resource_id])
+}
